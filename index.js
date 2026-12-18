@@ -98,6 +98,15 @@ export const SETTINGS_NAMESPACE = name;
 /** 内置提供方；当 `overrideOfficial` 关闭时可以委托给它。 */
 export const OFFICIAL_PROVIDER_ID = 'deepseek-official';
 
+/** 在官方设置页 provider 菜单里显示的名称。 */
+export const PROVIDER_TITLE = 'OpenCode (DeepSeek)';
+
+/** 在官方设置页 provider 菜单里显示的说明（`LocalizedText`，必须含英文）。 */
+export const PROVIDER_DESCRIPTION = Object.freeze({
+  en: 'Runs DeepSeek server-side web_search through OpenCode Zen/Go using your OpenCode API key.',
+  zh: '经 OpenCode Zen/Go 调用 DeepSeek 服务端 web_search，使用你的 OpenCode API key 计费。',
+});
+
 /**
  * OpenCode Go 基址：包月订阅套餐。使用时会在后面拼上 `/messages`。
  * 这也是模式开关出现之前提供方一直使用的端点。
@@ -517,6 +526,8 @@ export class OpenCodeSearchProvider {
     this.ctx = ctx;
     this.resolveOptions = resolveOptions;
     this.id = PROVIDER_ID;
+    this.title = PROVIDER_TITLE;
+    this.description = PROVIDER_DESCRIPTION;
     /** 当 `sessionMode` 为 `stable` 时，在多次搜索间复用。 */
     this.stableSessionId = randomUUID();
   }
@@ -541,6 +552,55 @@ export class OpenCodeSearchProvider {
       if (envValue(ref) !== undefined) return true;
     }
     return this.ctx.get('credentials') !== undefined;
+  }
+
+  /**
+   * 这一搜索提供方是否已经“就绪”（有可发送的凭据）。
+   *
+   * 只检查配置与凭据是否存在：不输出密钥、不发网络请求。`overrideOfficial` 关闭时
+   * 复用官方提供方的 `ready()`（并透传 `llmProvider`），让 `web_search` 的工具可见性
+   * 判定跟随真正会被委托的那一方。
+   *
+   * @param {string|undefined} llmProvider - 发起搜索的模型路由 id（用于官方提供方判定）。
+   * @returns {Promise<boolean>} 是否具备发起搜索的条件。
+   */
+  async ready(llmProvider) {
+    const options = this.resolveOptions();
+    if (!options.overrideOfficial) {
+      const provider = officialProvider(this.ctx);
+      if (provider === undefined) return false;
+      if (typeof provider.ready === 'function') {
+        try {
+          return (await provider.ready(llmProvider)) === true;
+        } catch {
+          return false;
+        }
+      }
+      return provider.available?.() === true;
+    }
+
+    if (!this.available()) return false;
+    if (typeof options.apiKey === 'string' && options.apiKey.length > 0) return true;
+    const refs = credentialRefs(options);
+    for (const ref of refs) {
+      if (envValue(ref) !== undefined) return true;
+    }
+    const credentials = this.ctx.get('credentials');
+    if (credentials === undefined) return false;
+    for (const ref of refs) {
+      try {
+        if (typeof credentials.describe === 'function') {
+          const info = await credentials.describe(ref);
+          if (info?.configured === true) return true;
+        } else if (typeof credentials.resolve === 'function') {
+          const resolved = await credentials.resolve(ref);
+          if (typeof resolved?.value === 'string' && resolved.value.length > 0) return true;
+        }
+      } catch {
+        // 查询失败时继续尝试下一个引用。
+      }
+    }
+    return false;
   }
 
   /**

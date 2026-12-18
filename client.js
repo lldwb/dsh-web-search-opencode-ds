@@ -95,6 +95,14 @@ window.__ModuleLoader__.load({
      */
     const SETTINGS_NS = 'web-search-opencode-ds';
 
+    /**
+     * 官方 `plugins.row.config` 槽位的键：`<组合包包名>#<行 id>`。
+     *
+     * 插件是第三方组合包，配置表单属于本包在插件页里的那一行；内置插件配置槽
+     * 只供官方设置页占用。
+     */
+    const ROW_CONFIG_KEY = 'dsh-web-search-opencode-ds#web-search-opencode-ds';
+
     /** 当该区段没有指定引用时，表单写入的凭据引用。 */
     const DEFAULT_API_KEY_REF = 'OPENCODE_API_KEY';
 
@@ -440,7 +448,6 @@ window.__ModuleLoader__.load({
      * @param ctx - 浏览器插件上下文。
      */
     function apply(ctx) {
-      const t = ctx.locale.bind(NS);
       ctx.effect(
         () => ctx.locale.register(NS, { zh, en }),
         'web-search-opencode-ds: 词典'
@@ -463,14 +470,11 @@ window.__ModuleLoader__.load({
       ctx.effect(
         () =>
           ctx.configForms.whileServed([SETTINGS_NS], () =>
-            ctx.slots.inject('plugins.item', () =>
+            ctx.slots.inject('plugins.row.config', () =>
               ctx.slots.register(
                 {
-                  name: 'plugins.item',
-                  id: 'web-search-opencode',
-                  // 紧跟在官方网页搜索卡片（order 40）之后渲染。
-                  order: 41,
-                  label: () => t('title'),
+                  name: 'plugins.row.config',
+                  key: ROW_CONFIG_KEY,
                   locale: NS,
                   inject: () => card.inject()
                 },
@@ -484,6 +488,7 @@ window.__ModuleLoader__.load({
 
     exports.NS = NS;
     exports.SETTINGS_NS = SETTINGS_NS;
+    exports.ROW_CONFIG_KEY = ROW_CONFIG_KEY;
     exports.apply = apply;
     exports.inject = inject;
     return module.exports;

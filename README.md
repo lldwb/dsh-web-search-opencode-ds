@@ -96,7 +96,11 @@ export OPENCODE_API_KEY=sk-...        # 或 OPENCODE_GO_API_KEY
 
 ## 设置页（GUI）
 
-装好后打开**设置 → 插件**，官方「网页搜索」卡片下面会多出一张**「网页搜索（OpenCode）」**（`plugins.item` 槽位，`order: 41`，官方那张是 40）。
+装好后打开**设置 → 插件 → 已安装**，展开组合包 **`dsh-web-search-opencode-ds`**，在它的
+`web-search-opencode-ds` 行上点**配置**（`plugins.row.config` 槽位，key 为
+`dsh-web-search-opencode-ds#web-search-opencode-ds`），打开**「网页搜索（OpenCode）」**表单。
+本插件的搜索提供方也会出现在官方「网页搜索」设置页的 **Search provider** 菜单里，名称是
+`OpenCode (DeepSeek)`。
 
 页面上有这些控件：
 
@@ -187,7 +191,7 @@ export OPENCODE_API_KEY=sk-...        # 或 OPENCODE_GO_API_KEY
 **显式 pin 是本插件被选中的唯一依据。** 基础组合不再为 `web.searchProvider` 提供兜底值，`opencode-ds` 也不会出现在「按模型路由自动选择」的候选里（自动规则只在官方 provider 之间选）。所以：
 
 - 别删掉 `cordis.patch.yml` 里那行 `searchProvider: opencode-ds`；
-- `web.searchProvider` 是 volatile 字段，**运行时可以被改**（用户、或官方网页搜索页的开关），这个固定值只是**初始值**；
+- `web.searchProvider` 是 volatile 字段，**运行时可以被改**（用户、或官方「网页搜索」设置页的 Search provider 菜单），这个固定值只是**初始值**；
 - `DSH_WEB_SEARCH_PROVIDER=opencode-ds` 与配置里的 `searchProvider` **等价**（是同一份配置的兜底，不是隐藏的优先级链）。
 
 > ⚠️ **id 定向 patch 会整体替换该行的 `config`，不做深合并。** 内置 `web` 行自己带 `config`（`fetchProvider: http` 始终在），所以本 bundle 把**两个字段都重述一遍**。只写 `searchProvider` 会把 `fetchProvider` 抹掉——而 `ctx.web` 在未配置 fetchProvider 时走「唯一可用提供方」规则，`http` 与 `deepseek-fetch-api`（有 `DEEPSEEK_API_KEY` 时可用）同时可用就抛 `WEB_PROVIDER_AMBIGUOUS`，`web_fetch` 直接不可用。如果你自己的 `cordis.patch.yml` 里也有 `web` 行，它层级更高、会**整体覆盖**本 bundle 的值，此时请把**两个字段都**写进你自己的那一行，或删掉自己的行交给本 bundle 管。
@@ -234,16 +238,18 @@ node --test "test/**/*.test.mjs"     # 全部
 
 ### 确认某次搜索到底是谁服务的
 
-随附的 `deepseek-official` 在派发前会往会话里追加 `web/deepseek-search-llm-request` 事件，**本插件从不写这个事件**。所以在会话日志里（`~/.dsh/sessions/<slug>/<sessionId>/session.v4.jsonl.zstd`，注意是**多帧 zstd**，每个 append 一帧，必须按帧魔数 `28 B5 2F FD` 切开分别解压）：
+在官方「网页搜索」设置页的 **Search provider** 菜单查看当前选中的提供方：显示 `OpenCode (DeepSeek)`（`opencode-ds`）时由本插件服务；显示官方提供方时走官方后端。
 
-> 搜索产生了结果，而这次调用**没有**对应的 `web/deepseek-search-llm-request` ⇒ 就是本插件服务的。
+也可以对照会话日志：随附的 `deepseek-official` 在派发前会往会话里追加 `web/deepseek-search-llm-request` 事件，**本插件从不写这个事件**，`deepseek-search-api` 也不写。日志位于 `~/.dsh/sessions/<slug>/<sessionId>/session.v4.jsonl.zstd`（**多帧 zstd**，每个 append 一帧，必须按帧魔数 `28 B5 2F FD` 切开分别解压）：
+
+> 搜索产生了结果，且这次调用**有**对应的 `web/deepseek-search-llm-request` ⇒ 由 `deepseek-official` 服务；**没有**该事件时，还要看 Search provider 菜单当前选中的是 `opencode-ds` 还是 `deepseek-search-api`。
 
 ## 故障排查
 
 | 现象 | 原因与处理 |
 |---|---|
 | 页面压根不出现 | Host 没提供命名空间。`Config.listConfigs` 里该行 `status` 必须是 `"schema"`（不是 `"absent"`）。`"absent"` 意味着插件没声明 Config。 |
-| 页面出现但插件列表里没有 | Loader 没重读 profile。`set_bundle` 关再开一次。 |
+| 行页面上没有配置入口 | 确认已安装组合包 `dsh-web-search-opencode-ds` 及其行 `web-search-opencode-ds`（`plugins.row.config` 的 key 是 `dsh-web-search-opencode-ds#web-search-opencode-ds`）。Loader 没重读 profile 时，`set_bundle` 关再开一次。 |
 | `WEB_PROVIDER_CONFIGURED_MISSING` | 固定了 `opencode-ds` 但插件没注册上——看 Host 日志里插件是否加载失败。 |
 | 401 | 密钥不对，或者**用错了模式**（Go 套餐的密钥不等于按量计费可用）。 |
 | 402 | 按量计费端点余额不足。充值，或把 `goMode` 打回开启。 |
@@ -255,19 +261,25 @@ node --test "test/**/*.test.mjs"     # 全部
 
 ### 与官方「网页搜索」设置页的交互
 
-官方网页搜索设置页有一个**「使用 Search API」开关**，它**直接写 `web` 行的 `searchProvider` / `fetchProvider`**：
+官方「网页搜索」设置页分别用 **Search provider** 和 **Fetch provider** 两个菜单选择
+`web.searchProvider` / `web.fetchProvider`；菜单通过 `ctx.web.listProviders()` 列出所有
+已注册的提供方，本插件的 `OpenCode (DeepSeek)`（id `opencode-ds`）也在其中。该页在选中相应
+官方提供方时还会编辑 `web-deepseek-api`（结果数、计费方式）与 `web-search-deepseek`（旧
+Messages 搜索的密钥、端点、次数上限）的字段。
 
-| 开关位置 | 写入的 `searchProvider` | 写入的 `fetchProvider` |
-|---|---|---|
-| 关（Messages 路径） | `deepseek-official` | `http` |
-| 开（Search API 路径） | `deepseek-search-api` | `deepseek-fetch-api` |
-
-这带来两个后果：
-
-1. **本插件的 pin 会被这个开关覆盖。** 开关的判定是 `web.searchProvider === "deepseek-search-api"`。本插件把该值设为 `opencode-ds`，所以官方页面会把它显示成「关」；你在那个页面上拨动一次开关，`searchProvider` 就会被改成 `deepseek-*`，**本插件随即不再被选中**（搜索会改走官方后端，而不是报错）。
-   - 想切回本插件：把 `web.searchProvider` 改回 `opencode-ds`（设置 → 插件里编辑，或写 profile 的 `cordis.patch.yml`）。
-   - 只想临时用官方配置、又不放弃本插件：用本插件的 **`overrideOfficial` 关掉**，它会把请求委托给 `deepseek-official`，且不改 `web` 行。
-2. **「使用 Search API」这个开关对本插件无效。** 它选的是 DSH 的 `dsh-web-deepseek-api` 后端——那是 **DeepSeek 官方**的专用 Search/Fetch API（`https://api.deepseek.com/v1/tools` + `/search`、`/fetch`，不走完整模型轮次）。**OpenCode 没有等价的专用 API**（`/search`、`/fetch`、`/tools/search`、`/web/search` 等候选路径全部 404），所以本插件只能用 Messages + `web_search_20250305` 这一条路。
+1. **本插件的 pin 会被 Search provider 菜单覆盖。** 本插件把 `web.searchProvider` 的初始值设为
+   `opencode-ds`；在官方页面把 Search provider 菜单切到别的提供方，`web.searchProvider` 就会被
+   改写，**本插件随即不再被选中**（搜索会改走官方后端，而不是报错）。
+   - 想切回本插件：在菜单里选 `OpenCode (DeepSeek)`，或把 `web.searchProvider` 改回
+     `opencode-ds`（写 profile 的 `cordis.patch.yml`）。
+   - 只想临时用官方配置、又不放弃本插件：用本插件的 **`overrideOfficial` 关掉**，它会把请求
+     委托给 `deepseek-official`，且不改 `web` 行。
+2. **官方的 Search/Fetch API 是另一套提供方。** `web-deepseek-api` 选的是 **DeepSeek 官方**的
+   专用 Search/Fetch API（`https://api.deepseek.com/v1/tools` + `/search`、`/fetch`，不走完整模型
+   轮次）；**OpenCode 没有等价的专用 API**（`/search`、`/fetch`、`/tools/search`、`/web/search`
+   等候选路径全部 404），所以本插件只能用 Messages + `web_search_20250305` 这一条路。官方页面里
+   `web-deepseek-api` 的结果数与计费字段只影响官方 `deepseek-search-api` / `deepseek-fetch-api`
+   提供方。
 
 ### 其它限制
 

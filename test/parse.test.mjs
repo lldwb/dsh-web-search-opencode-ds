@@ -22,7 +22,9 @@ import {
   FALLBACK_API_KEY_ENV,
   GO_BASE_URL,
   OFFICIAL_PROVIDER_ID,
+  PROVIDER_DESCRIPTION,
   PROVIDER_ID,
+  PROVIDER_TITLE,
   SETTINGS_NAMESPACE,
   USER_AGENT,
   ZEN_BASE_URL,
@@ -248,6 +250,63 @@ test('挂载了凭据服务时 available() 取乐观态度', () => {
     assert.equal(provider.available(), true, '解析推迟到搜索时进行');
   } finally {
     if (saved !== undefined) process.env[DEFAULT_API_KEY_ENV] = saved;
+  }
+});
+
+test('ready() 只在真的配置了凭据时返回 true（不发网络、不读密钥值）', async () => {
+  const savedKey = process.env[DEFAULT_API_KEY_ENV];
+  const savedLegacyKey = process.env[FALLBACK_API_KEY_ENV];
+  delete process.env[DEFAULT_API_KEY_ENV];
+  delete process.env[FALLBACK_API_KEY_ENV];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error('ready() 不得发起网络请求');
+  };
+  try {
+    // 没有凭据服务、没有密钥：false。
+    const bareCtx = { get: () => undefined };
+    const bare = new OpenCodeSearchProvider(bareCtx, () => resolveOptions(bareCtx, undefined));
+    assert.equal(await bare.ready(), false);
+
+    // 字面量密钥：true。
+    const literal = new OpenCodeSearchProvider(bareCtx, () => resolveOptions(bareCtx, { apiKey: 'sk-literal' }));
+    assert.equal(await literal.ready(), true);
+
+    // 环境变量（含旧引用名）：true。
+    process.env[DEFAULT_API_KEY_ENV] = 'sk-env';
+    assert.equal(await bare.ready(), true);
+    delete process.env[DEFAULT_API_KEY_ENV];
+    process.env[FALLBACK_API_KEY_ENV] = 'sk-legacy-env';
+    assert.equal(await bare.ready(), true);
+    delete process.env[FALLBACK_API_KEY_ENV];
+
+    // 凭据服务：只问 describe 的 configured；未配置为 false，configured 为 true 时返回 true。
+    let configured = false;
+    let resolveCalled = 0;
+    const credentials = {
+      describe: async () => ({ configured, writable: true }),
+      resolve: async () => {
+        resolveCalled += 1;
+        return { value: 'sk-should-not-be-read' };
+      },
+    };
+    const storeCtx = { get: (name) => (name === 'credentials' ? credentials : undefined) };
+    const stored = new OpenCodeSearchProvider(storeCtx, () => resolveOptions(storeCtx, undefined));
+    assert.equal(stored.available(), true, 'available() 保持乐观语义，选择时机不变');
+    assert.equal(await stored.ready(), false);
+    configured = true;
+    assert.equal(await stored.ready(), true);
+    assert.equal(resolveCalled, 0, 'ready() 不应为了判断是否存在而读取密钥值');
+
+    // 配置无效（baseURL 不合法）时即使有密钥也未就绪。
+    const invalid = new OpenCodeSearchProvider(bareCtx, () => resolveOptions(bareCtx, { apiKey: 'sk-literal', baseURL: 'not a url' }));
+    assert.equal(await invalid.ready(), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env[DEFAULT_API_KEY_ENV];
+    else process.env[DEFAULT_API_KEY_ENV] = savedKey;
+    if (savedLegacyKey === undefined) delete process.env[FALLBACK_API_KEY_ENV];
+    else process.env[FALLBACK_API_KEY_ENV] = savedLegacyKey;
   }
 });
 
@@ -505,6 +564,13 @@ test('apply() 会把提供方注册到 web seam', () => {
   assert.equal(registered.length, 1);
   assert.equal(registered[0].id, 'opencode-ds');
   assert.equal(registered[0].available(), true);
+  assert.equal(registered[0].title, PROVIDER_TITLE);
+  assert.equal(registered[0].description, PROVIDER_DESCRIPTION);
+  assert.equal(typeof registered[0].ready, 'function');
+  assert.equal(typeof PROVIDER_DESCRIPTION.en, 'string');
+  assert.ok(PROVIDER_DESCRIPTION.en.length > 0);
+  assert.equal(typeof PROVIDER_DESCRIPTION.zh, 'string');
+  assert.ok(PROVIDER_DESCRIPTION.zh.length > 0);
 });
 
 // ── 身份标识 ─────────────────────────────────────────────────────────────────
@@ -672,6 +738,47 @@ test('overrideOfficial 关闭时可用性跟随官方提供方', () => {
   assert.equal(provider.available(), false, '本地密钥并不能让直通模式变得可用');
 });
 
+test('overrideOfficial 关闭时 ready() 透传路由并跟随官方提供方的 ready()', async () => {
+  const seen = [];
+  let readyResult = true;
+  const official = {
+    id: OFFICIAL_PROVIDER_ID,
+    available: () => true,
+    ready: async (llmProvider) => {
+      seen.push(llmProvider);
+      return readyResult;
+    },
+    search: async () => ({ sources: [], truncated: false }),
+  };
+  const ctx = ctxWithOfficial(official);
+  const provider = new OpenCodeSearchProvider(ctx, () =>
+    resolveOptions(ctx, { overrideOfficial: false, apiKey: 'sk-ignored' }));
+  assert.equal(await provider.ready('sub2api'), true);
+  assert.deepEqual(seen, ['sub2api']);
+  readyResult = false;
+  assert.equal(await provider.ready('sub2api'), false);
+
+  // 官方提供方没有 ready() 时退回它的 available()。
+  const legacyCtx = ctxWithOfficial({ id: OFFICIAL_PROVIDER_ID, available: () => true, search: async () => ({}) });
+  const legacy = new OpenCodeSearchProvider(legacyCtx, () => resolveOptions(legacyCtx, { overrideOfficial: false }));
+  assert.equal(await legacy.ready('sub2api'), true);
+
+  // 官方提供方缺失或 ready() 抛错时为 false。
+  const missingCtx = ctxWithOfficial(undefined);
+  const missing = new OpenCodeSearchProvider(missingCtx, () => resolveOptions(missingCtx, { overrideOfficial: false }));
+  assert.equal(await missing.ready('sub2api'), false);
+  const throwingCtx = ctxWithOfficial({
+    id: OFFICIAL_PROVIDER_ID,
+    available: () => true,
+    ready: async () => {
+      throw new Error('read failed');
+    },
+    search: async () => ({}),
+  });
+  const throwing = new OpenCodeSearchProvider(throwingCtx, () => resolveOptions(throwingCtx, { overrideOfficial: false }));
+  assert.equal(await throwing.ready('sub2api'), false);
+});
+
 // ── 凭据引用 ─────────────────────────────────────────────────────────────────
 // 重命名插件不能把既有安装挡在搜索之外：存放在改名之前那个引用下的密钥必须继续
 // 能解析到。
@@ -817,4 +924,3 @@ test('端点不认这个模型时给出可执行的排查提示', async () => {
     globalThis.fetch = original;
   }
 });
-
